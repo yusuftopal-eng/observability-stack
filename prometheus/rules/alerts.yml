@@ -1,0 +1,93 @@
+groups:
+  # Multi-window, multi-burn-rate alerts (Google SRE Workbook, ch. 5).
+  # The long window proves the problem is real; the short window makes the alert stop soon after it is fixed.
+  - name: slo-alerts
+    rules:
+      - alert: ErrorBudgetBurnFast
+        expr: |
+          job:slo_errors_per_request:ratio_rate1h > (14.4 * 0.005)
+          and
+          job:slo_errors_per_request:ratio_rate5m > (14.4 * 0.005)
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: "{{ $labels.job }} is burning its error budget 14x faster than allowed"
+          description: "At this rate the whole 30-day error budget is gone in about 2 days."
+          runbook_url: "https://github.com/yusuftopal-eng/observability-stack/blob/main/docs/runbook.md#errorbudgetburnfast"
+
+      - alert: ErrorBudgetBurnSlow
+        expr: |
+          job:slo_errors_per_request:ratio_rate6h > (6 * 0.005)
+          and
+          job:slo_errors_per_request:ratio_rate30m > (6 * 0.005)
+        for: 15m
+        labels:
+          severity: warning
+          slo: availability
+        annotations:
+          summary: "{{ $labels.job }} is burning its error budget 6x faster than allowed"
+          description: "At this rate the whole 30-day error budget is gone in about 5 days."
+          runbook_url: "https://github.com/yusuftopal-eng/observability-stack/blob/main/docs/runbook.md#errorbudgetburnslow"
+
+      - alert: HighLatencyP95
+        expr: job:http_request_duration_seconds:p95_5m > 0.3
+        for: 10m
+        labels:
+          severity: warning
+          slo: latency
+        annotations:
+          summary: "{{ $labels.job }} p95 latency is above 300 ms"
+          description: "95th percentile latency of /api requests has been above the 300 ms objective for 10 minutes."
+          runbook_url: "https://github.com/yusuftopal-eng/observability-stack/blob/main/docs/runbook.md#highlatencyp95"
+
+  - name: target-alerts
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} target {{ $labels.instance }} is down"
+          description: "Prometheus has not been able to scrape this target for 2 minutes."
+          runbook_url: "https://github.com/yusuftopal-eng/observability-stack/blob/main/docs/runbook.md#targetdown"
+
+  - name: host-alerts
+    rules:
+      - alert: HostHighCPU
+        expr: 1 - avg by (job, instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.9
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} CPU is above 90%"
+          description: "CPU has been above 90% for 15 minutes."
+          runbook_url: "https://github.com/yusuftopal-eng/observability-stack/blob/main/docs/runbook.md#hosthighcpu"
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has less than 10% memory available"
+          description: "Available memory has been below 10% for 10 minutes."
+          runbook_url: "https://github.com/yusuftopal-eng/observability-stack/blob/main/docs/runbook.md#hostmemorylow"
+
+      - alert: HostDiskWillFillIn24h
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"} < 0.2
+          )
+          and
+          predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}[6h], 24 * 3600) < 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} will be full within 24 hours"
+          description: "Less than 20% free and the 6-hour trend reaches zero within a day."
+          runbook_url: "https://github.com/yusuftopal-eng/observability-stack/blob/main/docs/runbook.md#hostdiskwillfillin24h"

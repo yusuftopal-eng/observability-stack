@@ -1,0 +1,33 @@
+# Every alert goes to a local webhook that prints it (docker compose logs -f alert-sink).
+# To send real notifications, add a receiver (Slack, e-mail, Telegram, ...) and route to it; see the README.
+route:
+  receiver: alert-sink
+  group_by: [alertname, job]
+  group_wait: 30s       # wait for related alerts so they arrive as one notification
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: alert-sink-critical
+      group_wait: 10s
+      repeat_interval: 1h
+
+receivers:
+  - name: alert-sink
+    webhook_configs:
+      - url: http://alert-sink:9099/alerts?channel=warning
+        send_resolved: true
+  - name: alert-sink-critical
+    webhook_configs:
+      - url: http://alert-sink:9099/alerts?channel=critical
+        send_resolved: true
+
+inhibit_rules:
+  # If a target is down, its SLO and latency alerts are noise: show only the root cause.
+  - source_matchers: [alertname="TargetDown"]
+    target_matchers: [slo=~"availability|latency"]
+    equal: [job]
+  # The fast-burn page already covers the slow-burn warning.
+  - source_matchers: [alertname="ErrorBudgetBurnFast"]
+    target_matchers: [alertname="ErrorBudgetBurnSlow"]
+    equal: [job]

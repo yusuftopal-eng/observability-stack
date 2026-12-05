@@ -1,0 +1,36 @@
+# Recording rules: precompute what dashboards and alerts query over and over.
+# Naming follows the Prometheus convention level:metric:operations.
+groups:
+  - name: orders-api-red
+    rules:
+      - record: job_route_status:http_requests:rate5m
+        expr: sum by (job, route, status) (rate(http_requests_total[5m]))
+
+      - record: job_route:http_request_duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (job, route, le) (rate(http_request_duration_seconds_bucket{route!="other"}[5m])))
+
+      - record: job:http_request_duration_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (job, le) (rate(http_request_duration_seconds_bucket{route=~"/api/.*"}[5m])))
+
+  # Availability SLO: 99.5% of /api requests succeed (no 5xx) over 30 days -> error budget 0.5%.
+  # Written as 1 - good/total so the ratio is 0 (not "no data") before the first error ever happens.
+  # 404s are client errors and do not burn the budget.
+  - name: orders-api-slo
+    rules:
+      - record: job:slo_errors_per_request:ratio_rate5m
+        expr: 1 - (sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*", status!~"5.."}[5m])) / sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*"}[5m])))
+      - record: job:slo_errors_per_request:ratio_rate30m
+        expr: 1 - (sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*", status!~"5.."}[30m])) / sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*"}[30m])))
+      - record: job:slo_errors_per_request:ratio_rate1h
+        expr: 1 - (sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*", status!~"5.."}[1h])) / sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*"}[1h])))
+      - record: job:slo_errors_per_request:ratio_rate6h
+        expr: 1 - (sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*", status!~"5.."}[6h])) / sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*"}[6h])))
+
+  # The 30-day window is expensive, and only the dashboard needs it, so it runs less often.
+  - name: orders-api-slo-budget
+    interval: 5m
+    rules:
+      - record: job:slo_errors_per_request:ratio_rate30d
+        expr: 1 - (sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*", status!~"5.."}[30d])) / sum by (job) (rate(http_requests_total{job="orders-api", route=~"/api/.*"}[30d])))
+      - record: job:slo_error_budget_remaining:ratio30d
+        expr: 1 - job:slo_errors_per_request:ratio_rate30d / 0.005

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: App (ruff + pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest -q
+
+  config:
+    name: Prometheus rules, Alertmanager, dashboards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: promtool check config (also checks every rule file)
+        run: docker run --rm -v "$PWD/prometheus:/p:ro" -w /p --entrypoint promtool prom/prometheus:v3.5.0 check config prometheus.yml
+      - name: promtool test rules (alert unit tests)
+        run: docker run --rm -v "$PWD/prometheus:/p:ro" -w /p --entrypoint promtool prom/prometheus:v3.5.0 test rules tests/rules_test.yml
+      - name: amtool check-config
+        run: docker run --rm -v "$PWD/alertmanager:/a:ro" --entrypoint amtool prom/alertmanager:v0.28.1 check-config /a/alertmanager.yml
+      - name: dashboards are valid JSON with unique uids
+        run: |
+          python3 - <<'PY'
+          import glob, json
+          uids = [json.load(open(f))["uid"] for f in glob.glob("grafana/dashboards/*.json")]
+          assert uids and len(uids) == len(set(uids)), uids
+          print("dashboards:", uids)
+          PY
+
+  smoke:
+    name: Compose smoke test (end-to-end alert)
+    needs: [app, config]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker compose up -d --build --wait
+      - run: bash scripts/smoke.sh
+      - if: failure()
+        run: docker compose ps && docker compose logs --tail=100
+      - if: always()
+        run: docker compose down -v
